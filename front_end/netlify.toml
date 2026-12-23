@@ -1,0 +1,11 @@
+[build]
+  command = "npm install && npm run css:build && node scripts/write-config.js"
+  publish = "."
+
+[build.environment]
+  NODE_VERSION = "20"
+
+[[redirects]]
+  from = "/scans/*"
+  to = "/scan.html"
+  status = 200

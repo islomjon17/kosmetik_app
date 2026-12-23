@@ -1,0 +1,12 @@
+{
+  "name": "remagnit-frontend",
+  "private": true,
+  "scripts": {
+    "css:build": "tailwindcss -i ./css/input.css -o ./css/app.css --minify",
+    "css:watch": "tailwindcss -i ./css/input.css -o ./css/app.css --watch",
+    "config": "node scripts/write-config.js"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.19"
+  }
+}
