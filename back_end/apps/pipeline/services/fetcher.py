@@ -260,6 +260,9 @@ def _download(url: str) -> tuple[int, str, str]:
         for attempt in range(2):
             try:
                 with client.stream("GET", url) as response:
+                    ctype = (response.headers.get("content-type") or "").lower()
+                    if ctype and not any(t in ctype for t in ("text/", "html", "xml", "json")):
+                        return response.status_code, str(response.url), ""
                     length = int(response.headers.get("content-length") or 0)
                     if length > MAX_PAGE_BYTES:
                         return response.status_code, str(response.url), ""
@@ -292,6 +295,9 @@ def fetch_page(url: str) -> FetchedPage:
     parsed = urlparse(url)
     if parsed.scheme not in {"http", "https"}:
         return FetchedPage(url=url, final_url=url, status=0, text="", error="invalid_url")
+    lower_url = url.lower()
+    if lower_url.endswith((".pdf", ".jpg", ".jpeg", ".png", ".webp", ".zip")) or "google.com/goto" in lower_url:
+        return FetchedPage(url=url, final_url=url, status=0, text="", error="unsupported_type")
     try:
         status, final_url, html = _download(url)
         if not html:

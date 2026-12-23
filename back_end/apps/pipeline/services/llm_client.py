@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 import threading
 import time
 from types import UnionType
@@ -44,11 +45,14 @@ def _headers() -> dict[str, str]:
     }
 
 
-def _candidate_models(primary: str) -> list[str]:
+def _candidate_models(primary: str, *, is_vision: bool = False) -> list[str]:
     models = [primary]
     for fallback in getattr(settings, "LLM_FALLBACK_MODELS", []) or []:
-        if fallback and fallback not in models:
-            models.append(fallback)
+        if not fallback or fallback in models:
+            continue
+        if is_vision and fallback.startswith("gemma-"):
+            continue
+        models.append(fallback)
     now = time.monotonic()
     fresh = [m for m in models if now - _EXHAUSTED_MODELS.get(m, 0.0) > _EXHAUSTED_TTL_SECONDS]
     return fresh or models
@@ -56,24 +60,25 @@ def _candidate_models(primary: str) -> list[str]:
 
 def _is_daily_quota_error(response: httpx.Response) -> bool:
     body = response.text or ""
-    return "PerDay" in body or "FreeTier" in body or "limit: 20" in body
+    return "PerDay" in body or "per day" in body.lower()
 
 
-def _post(payload: dict[str, Any]) -> dict[str, Any]:
+def _post(payload: dict[str, Any], *, is_vision: bool = False) -> dict[str, Any]:
     if not llm_configured():
         raise LLMNotConfigured("LLM_API_KEY sozlanmagan.")
     url = settings.LLM_BASE_URL.rstrip("/") + "/chat/completions"
     primary_model = payload.get("model") or settings.LLM_MODEL
-    models = _candidate_models(primary_model)
+    models = _candidate_models(primary_model, is_vision=is_vision)
     last_error: Exception | None = None
 
     for model_name in models:
         attempt_payload = dict(payload)
         attempt_payload["model"] = model_name
+        req_timeout = min(settings.LLM_TIMEOUT_SECONDS, 20) if len(models) > 1 else settings.LLM_TIMEOUT_SECONDS
         for attempt in range(2):
             try:
                 with _llm_sema:
-                    with httpx.Client(timeout=settings.LLM_TIMEOUT_SECONDS) as client:
+                    with httpx.Client(timeout=req_timeout) as client:
                         response = client.post(url, headers=_headers(), json=attempt_payload)
                 if response.status_code == 404:
                     _EXHAUSTED_MODELS[model_name] = time.monotonic()
@@ -86,7 +91,7 @@ def _post(payload: dict[str, Any]) -> dict[str, Any]:
                         logger.warning("LLM daily quota exhausted for %s; trying fallback", model_name)
                         break
                     if attempt == 0:
-                        time.sleep(1.2)
+                        time.sleep(2.0)
                         continue
                     break
                 if response.status_code in {500, 502, 503, 504}:
@@ -134,17 +139,19 @@ def chat_json(
     else:
         user_content = user
 
+    max_tokens = max(int(getattr(settings, "LLM_MAX_TOKENS", 4096) or 4096), 4096)
     payload = {
         "model": model or (settings.LLM_VISION_MODEL if image_b64 else settings.LLM_MODEL),
         "temperature": 0,
+        "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
         "messages": [
             {"role": "system", "content": system},
             {"role": "user", "content": user_content},
         ],
     }
-    raw = _extract_content(_post(payload))
-    parsed = _parse_and_validate(raw, schema)
+    raw = _extract_content(_post(payload, is_vision=bool(image_b64)))
+    parsed, error_detail = _parse_and_validate_with_error(raw, schema)
     if parsed is not None:
         return parsed
 
@@ -152,45 +159,113 @@ def chat_json(
     repair_payload = {
         "model": model or settings.LLM_MODEL,
         "temperature": 0,
+        "max_tokens": max_tokens,
         "response_format": {"type": "json_object"},
         "messages": [
             {
                 "role": "system",
                 "content": (
-                    f"Quyidagi matnni faqat shu kalitlardan iborat yaroqli JSON obyektiga tuzat: [{expected_keys}]. "
-                    "Boshqa kalit qo‘shma, qiymatlarni o‘ylab topma. Faqat JSON qaytar."
+                    "Avvalgi javob JSON/Pydantic tekshiruvidan o‘tmadi. "
+                    f"Faqat shu xatolarni tuzatib toza JSON qaytar (kutilgan kalitlar: [{expected_keys}]). "
+                    "Qiymatlarni o‘ylab topma yoki mavjud bo‘lmagan ma’lumot qo‘shma."
                 ),
             },
-            {"role": "user", "content": raw[:8000]},
+            {
+                "role": "user",
+                "content": (
+                    f"ValidationError / parse xatosi:\n{error_detail or 'Unknown error'}\n\n"
+                    f"Faqat shu xatolarni tuzatib toza JSON qaytar. Avvalgi javob:\n{raw[:8000]}"
+                ),
+            },
         ],
     }
     repaired = _extract_content(_post(repair_payload))
-    parsed = _parse_and_validate(repaired, schema)
+    parsed, _ = _parse_and_validate_with_error(repaired, schema)
     if parsed is None:
         raise LLMError("LLM JSON Schema’ga mos javob qaytarmadi.")
     return parsed
 
 
-def _parse_and_validate(raw: str, schema: type[T]) -> T | None:
+def _format_validation_error(exc: ValidationError) -> str:
+    parts: list[str] = []
+    for err in exc.errors(include_url=False, include_context=False):
+        loc = ".".join(str(p) for p in err.get("loc", ())) or "<root>"
+        msg = err.get("msg", "validation error")
+        parts.append(f"{loc}: {msg}")
+    return "; ".join(parts) or str(exc)
+
+
+def _parse_and_validate_with_error(raw: str, schema: type[T]) -> tuple[T | None, str | None]:
+    preview = (raw or "")[:300]
     try:
-        data = json.loads(_strip_fences(raw))
+        cleaned = _strip_fences(raw)
+        data = json.loads(cleaned)
+    except (json.JSONDecodeError, TypeError, ValueError) as exc:
+        err_msg = f"{type(exc).__name__}: {exc}"
+        logger.warning(
+            "LLM JSON validation failed for %s (%s) | raw[:300]=%r",
+            schema.__name__,
+            err_msg,
+            preview,
+        )
+        return None, err_msg
+
+    try:
+        return schema.model_validate(data), None
+    except ValidationError as direct_exc:
         try:
-            return schema.model_validate(data)
-        except ValidationError:
-            return schema.model_validate(_coerce_to_schema(data, schema))
-    except (json.JSONDecodeError, ValidationError, TypeError, ValueError):
-        logger.warning("LLM JSON validation failed for %s", schema.__name__)
-        return None
+            coerced = _coerce_to_schema(data, schema)
+            return schema.model_validate(coerced), None
+        except ValidationError as coerced_exc:
+            err_msg = _format_validation_error(coerced_exc)
+            direct_msg = _format_validation_error(direct_exc)
+            logger.warning(
+                "LLM JSON validation failed for %s (ValidationError: %s; initial: %s) | raw[:300]=%r",
+                schema.__name__,
+                err_msg,
+                direct_msg,
+                preview,
+            )
+            return None, err_msg
+        except (TypeError, ValueError) as exc:
+            err_msg = f"{type(exc).__name__}: {exc}"
+            logger.warning(
+                "LLM JSON validation failed for %s (%s) | raw[:300]=%r",
+                schema.__name__,
+                err_msg,
+                preview,
+            )
+            return None, err_msg
+
+
+def _parse_and_validate(raw: str, schema: type[T]) -> T | None:
+    parsed, _ = _parse_and_validate_with_error(raw, schema)
+    return parsed
 
 
 def _strip_fences(raw: str) -> str:
     text = (raw or "").strip()
-    if "<thought>" in text and "</thought>" in text:
-        text = text.split("</thought>", 1)[-1].strip()
-    if text.startswith("```"):
-        text = text.strip("`").strip()
-        if text.lower().startswith("json"):
-            text = text[4:].strip()
+    if "<thought>" in text:
+        text = re.sub(r"<thought>.*?</thought>", "", text, flags=re.S).strip()
+    text = re.sub(r"```(?:json)?", "", text, flags=re.I)
+    text = text.replace("```", "").strip()
+
+    first_obj = text.find("{")
+    last_obj = text.rfind("}")
+    first_arr = text.find("[")
+    last_arr = text.rfind("]")
+
+    # Preserve root JSON arrays (which coercion wraps into list fields) unless prefix brackets are prose.
+    if first_arr != -1 and last_arr > first_arr and (first_obj == -1 or first_arr < first_obj):
+        arr_slice = text[first_arr : last_arr + 1]
+        try:
+            if isinstance(json.loads(arr_slice), list):
+                return arr_slice
+        except json.JSONDecodeError:
+            pass
+
+    if first_obj != -1 and last_obj > first_obj:
+        return text[first_obj : last_obj + 1]
     return text
 
 

@@ -115,17 +115,31 @@ def run_pipeline(scan_id: str) -> None:
                 except Exception as exc:
                     logger.exception("Module %s failed", module)
                     results[module] = _failed_module(module, str(exc))
+                if module == "ingredients":
+                    _save_ingredients(scan, results[module])
+                elif module == "reviews":
+                    _save_reviews(scan, results[module])
+                elif module == "pricing":
+                    _save_pricing(scan, results[module])
+                done_count = len(results)
+                progress_map = {1: 55, 2: 72, 3: 88}
+                _set_status(
+                    scan,
+                    ScanStatus.ANALYZING if done_count == 3 else ScanStatus.FETCHING_DATA,
+                    progress_map.get(done_count, 85),
+                )
         except TimeoutError:
             for future, module in futures.items():
                 if module not in results:
                     results[module] = _failed_module(module, "timeout")
+                    if module == "ingredients":
+                        _save_ingredients(scan, results[module])
+                    elif module == "reviews":
+                        _save_reviews(scan, results[module])
+                    elif module == "pricing":
+                        _save_pricing(scan, results[module])
         finally:
             pool.shutdown(wait=False, cancel_futures=True)
-
-        _set_status(scan, ScanStatus.ANALYZING, 85)
-        _save_ingredients(scan, results.get("ingredients") or _failed_module("ingredients", "missing"))
-        _save_reviews(scan, results.get("reviews") or _failed_module("reviews", "missing"))
-        _save_pricing(scan, results.get("pricing") or _failed_module("pricing", "missing"))
 
         final = _final_status(scan)
         _finish(scan, final, "", "")

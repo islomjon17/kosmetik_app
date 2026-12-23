@@ -462,6 +462,17 @@ def _apply_text_scope_hints(query_text: str, parsed: IdentificationResult) -> Id
 
 def _decide(parsed: IdentificationResult, sources: list[dict]) -> dict:
     candidates = [c.model_dump() for c in parsed.candidates]
+    high = settings.IDENTIFY_CONFIDENCE_HIGH
+    low = settings.IDENTIFY_CONFIDENCE_LOW
+    if parsed.confidence < low and not parsed.brand and not parsed.name:
+        return _outcome(
+            IdentificationStatus.NOT_IDENTIFIED,
+            category=parsed.category,
+            confidence=parsed.confidence,
+            message="Rasmdan mahsulotni aniqlab bo‘lmadi. Mahsulot nomini kiriting yoki aniqroq rasm yuklang.",
+            sources=sources,
+            ocr_text=parsed.visible_text,
+        )
     if parsed.category == "other":
         return _outcome(
             IdentificationStatus.OUT_OF_SCOPE,
@@ -481,8 +492,6 @@ def _decide(parsed: IdentificationResult, sources: list[dict]) -> dict:
             ocr_text=parsed.visible_text,
         )
 
-    high = settings.IDENTIFY_CONFIDENCE_HIGH
-    low = settings.IDENTIFY_CONFIDENCE_LOW
     has_identity = bool(parsed.brand and parsed.name)
     multiple = len([c for c in parsed.candidates if c.brand or c.name]) >= 2
 

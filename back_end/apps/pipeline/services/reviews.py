@@ -98,17 +98,31 @@ def run_reviews(
     fetched_ok = 0
     unique_urls = dedupe_by_url(results, lambda item: item.url)
     unique_urls = [item for item in unique_urls if _review_rank(item.url) < 4]
-    unique_urls.sort(key=lambda item: _review_rank(item.url))
+    unique_urls.sort(
+        key=lambda item: (
+            _review_rank(item.url),
+            1 if ("irecommend.ru/catalog/" in item.url) else 0,
+        )
+    )
     for item in unique_urls:
         seen_urls.add(item.url)
 
-    for item in unique_urls[:8]:
+    domain_counts: dict[str, int] = {}
+    for item in unique_urls[:14]:
         if deadline and time.monotonic() >= deadline:
+            break
+        if fetched_ok >= 6:
             break
         if len([r for r in collected if r["sentiment"] == "positive"]) >= 3 and len(
             [r for r in collected if r["sentiment"] == "negative"]
         ) >= 3:
             break
+        if _review_rank(item.url) >= 3 and (len(collected) >= 2):
+            continue
+        host = domain_of(item.url)
+        if domain_counts.get(host, 0) >= 2:
+            continue
+        domain_counts[host] = domain_counts.get(host, 0) + 1
         page = fetch_page(item.url)
         pages_out[page.final_url or item.url] = page
         if page.final_url:

@@ -14,6 +14,7 @@ env = environ.Env(
     SCAN_TOTAL_TIMEOUT_SECONDS=(int, 120),
     HTTP_TIMEOUT_SECONDS=(int, 10),
     LLM_TIMEOUT_SECONDS=(int, 30),
+    LLM_MAX_TOKENS=(int, 4096),
     LLM_MAX_PAGE_CHARS=(int, 20000),
     CACHE_TTL_HOURS=(int, 24),
     PRICE_CACHE_TTL_HOURS=(int, 6),
@@ -213,6 +214,7 @@ LLM_MODEL = env_str("LLM_MODEL", "gpt-4o-mini")
 LLM_VISION_MODEL = env_str("LLM_VISION_MODEL", "gpt-4o-mini")
 LLM_FALLBACK_MODELS = [m.strip() for m in env.list("LLM_FALLBACK_MODELS", default=[]) if m.strip()]
 LLM_TIMEOUT_SECONDS = env("LLM_TIMEOUT_SECONDS")
+LLM_MAX_TOKENS = max(int(env("LLM_MAX_TOKENS")), 4096)
 LLM_MAX_PAGE_CHARS = env("LLM_MAX_PAGE_CHARS")
 
 SEARCH_PRIMARY = env_str("SEARCH_PRIMARY", "serper")

@@ -33,9 +33,12 @@
     <div id="scan-root">
       <section id="progress" aria-live="polite"></section>
       <section id="identification" class="mt-4"></section>
-      <section id="ingredients" class="mt-6"></section>
-      <section id="reviews" class="mt-6"></section>
-      <section id="pricing" class="mt-6"></section>
+      <div id="ready-modules" class="mt-6 space-y-6">
+        <section id="ingredients" class="hidden"></section>
+        <section id="reviews" class="hidden"></section>
+        <section id="pricing" class="hidden"></section>
+      </div>
+      <section id="searching-modules" class="mt-6 space-y-4" aria-live="polite"></section>
       <section id="scan-error" class="mt-6 hidden"></section>
     </div>
   </main>

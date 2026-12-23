@@ -321,7 +321,8 @@ def normalize_result_url(url: str) -> str:
     kept = [
         (key, value)
         for key, value in parse_qsl(parsed.query, keep_blank_values=True)
-        if not key.lower().startswith("utm_") and key.lower() not in {"fbclid", "gclid"}
+        if not key.lower().startswith("utm_")
+        and key.lower() not in {"fbclid", "gclid", "srsltid", "yclid", "_openstat", "ref"}
     ]
     path = parsed.path.rstrip("/") or "/"
     return urlunparse((parsed.scheme.lower() or "https", host, path, "", urlencode(kept), ""))

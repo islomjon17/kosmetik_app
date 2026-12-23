@@ -5,6 +5,8 @@
   const scanId = root.getAttribute("data-scan-id") || (pathMatch && pathMatch[1]) || queryId;
   const progressEl = document.getElementById("progress");
   const identEl = document.getElementById("identification");
+  const readyModulesEl = document.getElementById("ready-modules");
+  const searchingModulesEl = document.getElementById("searching-modules");
   const ingredientsEl = document.getElementById("ingredients");
   const reviewsEl = document.getElementById("reviews");
   const pricingEl = document.getElementById("pricing");
@@ -15,6 +17,8 @@
   let lastScan = null;
   let lastStatus = null;
   let lastError = "";
+  let lastSignature = "";
+  let readyOrder = [];
 
   function el(tag, className, text) {
     const node = document.createElement(tag);
@@ -27,15 +31,23 @@
     return typeof url === "string" && (url.startsWith("http://") || url.startsWith("https://") || url.startsWith("/"));
   }
 
-  function link(url, label) {
+  function domainFromUrl(url) {
+    try {
+      return new URL(url).hostname.replace(/^www\./, "");
+    } catch (err) {
+      return "";
+    }
+  }
+
+  function link(url, label, variant) {
     if (!safeUrl(url) || url.startsWith("/")) {
       if (url && url.startsWith("/media/")) {
         const a = document.createElement("a");
         a.href = url;
         a.target = "_blank";
         a.rel = "noopener noreferrer";
-        a.className = "text-brand underline-offset-2 hover:underline";
-        a.textContent = label || url;
+        a.className = "inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-brand transition hover:border-brand hover:bg-brand hover:text-white dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200 dark:hover:bg-brand dark:hover:text-white";
+        a.textContent = (label || url) + " ↗";
         return a;
       }
       return el("span", "", label || "");
@@ -44,8 +56,23 @@
     a.href = url;
     a.target = "_blank";
     a.rel = "noopener noreferrer";
-    a.className = "text-brand underline-offset-2 hover:underline";
-    a.textContent = label || url;
+    if (variant === "button") {
+      a.className = "mt-3 inline-flex w-full items-center justify-center gap-1.5 rounded-xl bg-brand px-4 py-2.5 text-xs font-semibold text-white shadow-sm transition hover:bg-brand-dark";
+      a.textContent = (label || url) + " ↗";
+      return a;
+    }
+    if (variant === "pill") {
+      a.className = "mt-3 inline-flex items-center gap-1.5 rounded-full border border-rose-200 bg-rose-50 px-3 py-1 text-xs font-semibold text-brand shadow-sm transition hover:border-brand hover:bg-brand hover:text-white dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200 dark:hover:bg-brand dark:hover:text-white";
+      a.textContent = (label || domainFromUrl(url) || url) + " ↗";
+      return a;
+    }
+    a.className = "group inline-flex max-w-full items-center gap-2 rounded-xl border border-rose-200 bg-rose-50/90 px-3 py-2 text-xs font-semibold text-brand-dark shadow-sm transition hover:-translate-y-0.5 hover:border-brand hover:bg-brand hover:text-white dark:border-rose-900/60 dark:bg-rose-950/50 dark:text-rose-200 dark:hover:border-brand dark:hover:bg-brand dark:hover:text-white";
+    const host = domainFromUrl(url);
+    if (host) {
+      a.appendChild(el("span", "shrink-0 rounded-md bg-white px-2 py-0.5 text-[11px] font-bold tracking-wide text-stone-700 shadow-sm ring-1 ring-stone-200 group-hover:bg-white/20 group-hover:text-white group-hover:ring-white/30 dark:bg-night dark:text-stone-200 dark:ring-night-line", host));
+    }
+    a.appendChild(el("span", "max-w-[240px] truncate", label || url));
+    a.appendChild(el("span", "shrink-0 text-sm leading-none", "↗"));
     return a;
   }
 
@@ -59,7 +86,7 @@
       not_found: "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-200",
       skipped: "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-200",
       pending: "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-200",
-      running: "bg-stone-200 text-stone-700 dark:bg-stone-800 dark:text-stone-200",
+      running: "bg-rose-100 text-brand dark:bg-rose-950 dark:text-rose-200",
       failed: "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200",
       not_identified: "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200",
       out_of_scope: "bg-rose-100 text-rose-800 dark:bg-rose-950 dark:text-rose-200",
@@ -84,35 +111,95 @@
     if (progress >= 75) return "w-3/4";
     if (progress >= 50) return "w-2/4";
     if (progress >= 25) return "w-1/4";
-    return "w-0";
+    return "w-1/12";
+  }
+
+  function isModuleReady(statusVal) {
+    return statusVal && statusVal !== "pending" && statusVal !== "running";
   }
 
   function renderProgress(status) {
     lastStatus = status;
     progressEl.textContent = "";
+    if (!status || status.is_terminal) {
+      return;
+    }
     const box = card();
-    box.appendChild(el("p", "mb-3 text-sm font-medium text-stone-700 dark:text-stone-200", status.message || t("working")));
+    const headerRow = el("div", "mb-3 flex flex-wrap items-center justify-between gap-2");
+    const titleWrap = el("div", "flex items-center gap-2.5");
+    titleWrap.appendChild(el("span", "inline-block h-4 w-4 animate-spin rounded-full border-2 border-brand border-t-transparent"));
+    titleWrap.appendChild(el("p", "text-sm font-semibold text-stone-800 dark:text-stone-100", status.message || t("working")));
+    headerRow.appendChild(titleWrap);
+    const livePill = el("span", "inline-flex items-center gap-1.5 rounded-full bg-rose-50 px-2.5 py-1 text-xs font-semibold text-brand dark:bg-rose-950/60 dark:text-rose-200");
+    livePill.appendChild(el("span", "inline-block h-2 w-2 animate-pulse rounded-full bg-brand"));
+    livePill.appendChild(el("span", "", t("searchingBadge")));
+    headerRow.appendChild(livePill);
+    box.appendChild(headerRow);
+
     const track = el("div", "h-2 w-full overflow-hidden rounded-full bg-stone-200 dark:bg-stone-800");
-    const bar = el("div", "h-2 rounded-full bg-brand " + progressWidth(status.progress || 0));
+    const bar = el("div", "h-2 rounded-full bg-brand transition-all duration-500 " + progressWidth(status.progress || 0));
     track.appendChild(bar);
     box.appendChild(track);
+
     const mods = el("div", "mt-3 flex flex-wrap gap-2 text-xs text-stone-600 dark:text-stone-300");
     const modules = status.modules || {};
     const labels = { ingredients: t("ingredients"), reviews: t("reviews"), pricing: t("prices") };
     ["ingredients", "reviews", "pricing"].forEach(function (key) {
-      mods.appendChild(el("span", "rounded-full bg-paper px-3 py-1 dark:bg-night", labels[key] + ": " + window.RemagnitI18n.statusLabel(modules[key] || "pending")));
+      const mStatus = modules[key] || "pending";
+      const chipClass = isModuleReady(mStatus)
+        ? "inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 font-medium text-emerald-800 dark:bg-emerald-950/50 dark:text-emerald-200"
+        : "inline-flex items-center gap-1.5 rounded-full bg-paper px-3 py-1 font-medium dark:bg-night";
+      const chip = el("span", chipClass);
+      if (!isModuleReady(mStatus)) {
+        chip.appendChild(el("span", "inline-block h-1.5 w-1.5 animate-pulse rounded-full bg-brand"));
+      }
+      chip.appendChild(el("span", "", labels[key] + ": " + window.RemagnitI18n.statusLabel(mStatus)));
+      mods.appendChild(chip);
     });
     box.appendChild(mods);
     progressEl.appendChild(box);
+  }
 
-    ingredientsEl.textContent = "";
-    reviewsEl.textContent = "";
-    pricingEl.textContent = "";
-    [ingredientsEl, reviewsEl, pricingEl].forEach(function (target) {
-      const sk = card();
-      sk.appendChild(el("div", "animate-pulse rounded bg-stone-200 h-4 w-1/3 mb-3 dark:bg-stone-700"));
-      sk.appendChild(el("div", "animate-pulse rounded bg-stone-200 h-16 w-full dark:bg-stone-700"));
-      target.appendChild(sk);
+  function searchingCard(titleText, descText, statusVal) {
+    const box = el("div", "rounded-[1.75rem] border border-dashed border-rose-200 bg-white/80 p-5 shadow-sm dark:border-rose-900/50 dark:bg-night-card/80");
+    const head = el("div", "flex flex-wrap items-center justify-between gap-2");
+    const left = el("div", "flex items-center gap-3");
+    left.appendChild(el("span", "inline-block h-5 w-5 shrink-0 animate-spin rounded-full border-2 border-brand border-t-transparent"));
+    left.appendChild(el("h2", "font-display text-xl text-stone-900 dark:text-stone-50", titleText));
+    head.appendChild(left);
+    head.appendChild(badge(statusVal || "running"));
+    box.appendChild(head);
+    box.appendChild(el("p", "mt-2 text-sm text-stone-600 dark:text-stone-300", descText));
+    const shimmer = el("div", "mt-4 space-y-2");
+    shimmer.appendChild(el("div", "h-3 w-3/4 animate-pulse rounded-full bg-stone-200 dark:bg-stone-700"));
+    shimmer.appendChild(el("div", "h-3 w-1/2 animate-pulse rounded-full bg-stone-200 dark:bg-stone-700"));
+    box.appendChild(shimmer);
+    return box;
+  }
+
+  function renderSearchingQueue(status, scan) {
+    searchingModulesEl.textContent = "";
+    if (!status || status.is_terminal) {
+      return;
+    }
+    const identStatus = (scan && scan.identification && scan.identification.status) || status.identification_status || "pending";
+    if (!isModuleReady(identStatus)) {
+      searchingModulesEl.appendChild(searchingCard(t("product"), t("searchingIdent"), identStatus));
+    }
+    if (identStatus === "ambiguous" || identStatus === "not_identified" || identStatus === "out_of_scope" || identStatus === "failed") {
+      return;
+    }
+    const modules = status.modules || {};
+    const defs = [
+      { key: "ingredients", title: t("ingredientsTitle"), desc: t("searchingIngredients") },
+      { key: "reviews", title: t("reviewsTitle"), desc: t("searchingReviews") },
+      { key: "pricing", title: t("pricingTitle"), desc: t("searchingPricing") },
+    ];
+    defs.forEach(function (item) {
+      const mStatus = (scan && scan[item.key] && scan[item.key].status) || modules[item.key] || "pending";
+      if (!isModuleReady(mStatus)) {
+        searchingModulesEl.appendChild(searchingCard(item.title, item.desc, mStatus));
+      }
     });
   }
 
@@ -139,13 +226,16 @@
     if (ident.status === "identified") {
       box.appendChild(el("p", "font-display text-2xl", [ident.brand, ident.name, ident.variant].filter(Boolean).join(" ")));
       box.appendChild(el("p", "mt-1 text-sm text-stone-600 dark:text-stone-300", t("category") + ": " + (ident.category || "unknown")));
+      if (ident.sources && ident.sources.length) {
+        box.appendChild(renderSources(ident.sources));
+      }
     } else {
       box.appendChild(el("p", "text-stone-700 dark:text-stone-200", ident.message || t("notIdentified")));
     }
     if (ident.status === "ambiguous" && (ident.candidates || []).length) {
       const list = el("div", "mt-3 flex flex-col gap-2");
       ident.candidates.forEach(function (c) {
-        const btn = el("button", "rounded-2xl border border-stone-300 bg-white px-4 py-2 text-left text-stone-700 hover:bg-paper dark:border-night-line dark:bg-night dark:text-stone-100 dark:hover:bg-night-card");
+        const btn = el("button", "rounded-2xl border border-stone-300 bg-white px-4 py-2 text-left text-stone-700 hover:border-brand hover:bg-paper dark:border-night-line dark:bg-night dark:text-stone-100 dark:hover:bg-night-card");
         btn.type = "button";
         btn.textContent = [c.brand, c.name, c.variant].filter(Boolean).join(" ");
         btn.addEventListener("click", async function () {
@@ -173,24 +263,23 @@
   }
 
   function renderSources(sources) {
-    const wrap = el("div", "mt-4");
-    wrap.appendChild(el("h3", "mb-1 text-sm font-semibold text-stone-800 dark:text-stone-100", t("sources")));
+    const wrap = el("div", "mt-5 border-t border-stone-200/80 pt-4 dark:border-night-line");
+    wrap.appendChild(el("h3", "mb-2.5 text-xs font-bold uppercase tracking-wider text-stone-600 dark:text-stone-300", t("sources")));
     if (!sources || !sources.length) {
       wrap.appendChild(el("p", "text-sm text-stone-500 dark:text-stone-400", t("noSource")));
       return wrap;
     }
-    const ul = el("ul", "space-y-1 text-sm");
+    const list = el("div", "flex flex-wrap gap-2");
     sources.forEach(function (src) {
-      const li = document.createElement("li");
-      li.appendChild(link(src.url, src.title || src.domain || src.url));
-      ul.appendChild(li);
+      list.appendChild(link(src.url, src.title || src.domain || src.url, "source"));
     });
-    wrap.appendChild(ul);
+    wrap.appendChild(list);
     return wrap;
   }
 
   function renderIngredients(data) {
     ingredientsEl.textContent = "";
+    ingredientsEl.classList.remove("hidden");
     const box = card();
     const head = el("div", "mb-3 flex items-center justify-between gap-2");
     head.appendChild(el("h2", "font-display text-2xl text-stone-900 dark:text-stone-50", t("ingredientsTitle")));
@@ -248,18 +337,19 @@
   }
 
   function reviewCard(item, positive) {
-    const c = el("div", "rounded-2xl border border-stone-200 p-3 dark:border-night-line " + (positive ? "border-l-4 border-emerald-400" : "border-l-4 border-rose-400"));
+    const c = el("div", "rounded-2xl border border-stone-200 p-4 dark:border-night-line " + (positive ? "border-l-4 border-emerald-400" : "border-l-4 border-rose-400"));
     c.appendChild(el("p", "text-stone-800 dark:text-stone-100", "“" + item.text + "”"));
-    c.appendChild(el("p", "mt-1 text-sm text-stone-600 dark:text-stone-300", "— " + (item.author_display || t("noAuthor"))));
+    c.appendChild(el("p", "mt-1.5 text-sm text-stone-600 dark:text-stone-300", "— " + (item.author_display || t("noAuthor"))));
     if (item.text_uz) {
       c.appendChild(el("p", "mt-1 text-sm text-stone-500 dark:text-stone-400", t("translation") + ": " + item.text_uz));
     }
-    c.appendChild(link(item.source_url, item.source_name || t("source")));
+    c.appendChild(link(item.source_url, item.source_name || t("source"), "pill"));
     return c;
   }
 
   function renderReviews(data) {
     reviewsEl.textContent = "";
+    reviewsEl.classList.remove("hidden");
     const box = card();
     const head = el("div", "mb-3 flex items-center justify-between gap-2");
     head.appendChild(el("h2", "font-display text-2xl text-stone-900 dark:text-stone-50", t("reviewsTitle")));
@@ -277,12 +367,12 @@
       return;
     }
     const grid = el("div", "grid grid-cols-1 gap-4 md:grid-cols-2");
-    const pos = el("div");
-    pos.appendChild(el("h3", "mb-2 font-semibold", t("positive")));
+    const pos = el("div", "space-y-3");
+    pos.appendChild(el("h3", "font-semibold", t("positive")));
     (data.positive || []).forEach(function (item) { pos.appendChild(reviewCard(item, true)); });
     if (!(data.positive || []).length) pos.appendChild(emptyCard(t("noPositive")));
-    const neg = el("div");
-    neg.appendChild(el("h3", "mb-2 font-semibold", t("negativeReviews")));
+    const neg = el("div", "space-y-3");
+    neg.appendChild(el("h3", "font-semibold", t("negativeReviews")));
     (data.negative || []).forEach(function (item) { neg.appendChild(reviewCard(item, false)); });
     if (!(data.negative || []).length) neg.appendChild(emptyCard(t("noNegative")));
     grid.appendChild(pos);
@@ -310,6 +400,7 @@
 
   function renderPricing(data, best) {
     pricingEl.textContent = "";
+    pricingEl.classList.remove("hidden");
     const box = card();
     const head = el("div", "mb-3 flex items-center justify-between gap-2");
     head.appendChild(el("h2", "font-display text-2xl text-stone-900 dark:text-stone-50", t("pricingTitle")));
@@ -319,19 +410,19 @@
     const grid = el("div", "grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4");
     (data.channels || []).forEach(function (ch) {
       if (ch.status === "found" && ch.offer) {
-        const c = card();
-        c.appendChild(el("p", "text-sm font-semibold text-stone-800 dark:text-stone-100", ch.channel_label));
-        c.appendChild(el("p", "mt-2 text-xl font-semibold text-brand", formatPrice(ch.offer.price)));
-        c.appendChild(el("p", "text-sm text-stone-600 dark:text-stone-300", ch.offer.seller_name));
+        const c = el("div", "flex flex-col justify-between rounded-[1.5rem] border border-stone-200 bg-white/95 p-4 shadow-sm dark:border-night-line dark:bg-night");
+        const top = el("div");
+        top.appendChild(el("p", "text-sm font-semibold text-stone-800 dark:text-stone-100", ch.channel_label));
+        top.appendChild(el("p", "mt-2 text-xl font-semibold text-brand", formatPrice(ch.offer.price)));
+        top.appendChild(el("p", "text-sm text-stone-600 dark:text-stone-300", ch.offer.seller_name));
         if (best && best.channel === ch.channel) {
-          c.appendChild(el("span", "mt-2 inline-flex rounded-full bg-emerald-100 px-2 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200", t("best")));
+          top.appendChild(el("span", "mt-2 inline-flex rounded-full bg-emerald-100 px-2.5 py-0.5 text-xs font-medium text-emerald-800 dark:bg-emerald-950 dark:text-emerald-200", t("best")));
         }
-        const a = link(ch.offer.url, t("openOffer"));
-        a.className = "mt-2 inline-block text-brand underline-offset-2 hover:underline";
-        c.appendChild(a);
+        c.appendChild(top);
+        c.appendChild(link(ch.offer.url, t("openOffer"), "button"));
         grid.appendChild(c);
       } else if (ch.status === "failed") {
-        const c = el("div", "rounded-[1.75rem] border border-rose-200 bg-rose-50 p-4 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100");
+        const c = el("div", "rounded-[1.5rem] border border-rose-200 bg-rose-50 p-4 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100");
         c.appendChild(el("p", "font-semibold", ch.channel_label));
         c.appendChild(el("p", "mt-1 text-sm", t("couldNotCheck")));
         c.appendChild(el("p", "mt-1 text-sm", ch.message || ""));
@@ -371,21 +462,52 @@
     errorEl.appendChild(el("div", "rounded-2xl border border-rose-200 bg-rose-50 p-4 text-rose-800 dark:border-rose-900 dark:bg-rose-950/40 dark:text-rose-100", message));
   }
 
-  function renderResult(scan) {
-    lastScan = scan;
-    lastStatus = null;
-    progressEl.textContent = "";
-    renderIdentification(scan);
-    renderIngredients(scan.ingredients || {});
-    renderReviews(scan.reviews || {});
-    renderPricing(scan.pricing || {}, (scan.pricing || {}).best_overall);
-    if (scan.status === "failed" || scan.status === "partial") {
-      const actions = card();
-      actions.appendChild(retryButton());
-      progressEl.appendChild(actions);
+  function placeReadySection(key, sectionEl) {
+    if (!readyOrder.includes(key)) {
+      readyOrder.push(key);
+      readyModulesEl.appendChild(sectionEl);
     }
-    if (scan.error && scan.error.message) {
-      showError(scan.error.message);
+  }
+
+  function renderPartialOrFinal(scan, status) {
+    lastScan = scan;
+    const isTerminal = status ? status.is_terminal : (scan.status === "completed" || scan.status === "partial" || scan.status === "failed");
+
+    if (scan.identification && isModuleReady(scan.identification.status)) {
+      renderIdentification(scan);
+    }
+
+    const moduleDefs = [
+      { key: "ingredients", el: ingredientsEl, render: function () { renderIngredients(scan.ingredients || {}); } },
+      { key: "reviews", el: reviewsEl, render: function () { renderReviews(scan.reviews || {}); } },
+      { key: "pricing", el: pricingEl, render: function () { renderPricing(scan.pricing || {}, (scan.pricing || {}).best_overall); } },
+    ];
+
+    moduleDefs.forEach(function (def) {
+      const mod = scan[def.key] || {};
+      if (isModuleReady(mod.status)) {
+        placeReadySection(def.key, def.el);
+        def.render();
+      } else {
+        def.el.classList.add("hidden");
+        def.el.textContent = "";
+      }
+    });
+
+    if (isTerminal) {
+      progressEl.textContent = "";
+      searchingModulesEl.textContent = "";
+      if (scan.status === "failed" || scan.status === "partial") {
+        const actions = card();
+        actions.appendChild(retryButton());
+        progressEl.appendChild(actions);
+      }
+      if (scan.error && scan.error.message) {
+        showError(scan.error.message);
+      }
+    } else {
+      renderProgress(status);
+      renderSearchingQueue(status, scan);
     }
   }
 
@@ -396,6 +518,7 @@
     }
     if (Date.now() - started > 180000) {
       progressEl.textContent = "";
+      searchingModulesEl.textContent = "";
       const box = card();
       box.appendChild(el("p", "text-stone-700 dark:text-stone-200", t("tooLong")));
       const btn = el("button", "mt-3 rounded-full border border-stone-300 bg-white px-4 py-2 text-stone-700 hover:bg-paper dark:border-night-line dark:bg-night dark:text-stone-100", t("recheck"));
@@ -407,13 +530,32 @@
     }
     try {
       const status = await window.RemagnitAPI.getStatus(scanId);
-      if (!status.is_terminal) {
+      const mods = status.modules || {};
+      const sig = [
+        status.status,
+        status.identification_status,
+        mods.ingredients || "pending",
+        mods.reviews || "pending",
+        mods.pricing || "pending",
+      ].join("|");
+      const anyReady = isModuleReady(status.identification_status)
+        || isModuleReady(mods.ingredients)
+        || isModuleReady(mods.reviews)
+        || isModuleReady(mods.pricing);
+
+      if (status.is_terminal || (anyReady && sig !== lastSignature)) {
+        lastSignature = sig;
+        const scan = await window.RemagnitAPI.getScan(scanId);
+        renderPartialOrFinal(scan, status);
+      } else {
+        lastSignature = sig;
         renderProgress(status);
-        timer = setTimeout(poll, 2000);
-        return;
+        renderSearchingQueue(status, lastScan);
       }
-      const scan = await window.RemagnitAPI.getScan(scanId);
-      renderResult(scan);
+
+      if (!status.is_terminal) {
+        timer = setTimeout(poll, 2000);
+      }
     } catch (err) {
       showError(err.message || t("network"));
     }
@@ -422,11 +564,12 @@
   window.addEventListener("remagnit:lang", function () {
     if (lastScan) {
       errorEl.classList.add("hidden");
-      renderResult(lastScan);
+      renderPartialOrFinal(lastScan, lastStatus);
       return;
     }
     if (lastStatus) {
       renderProgress(lastStatus);
+      renderSearchingQueue(lastStatus, lastScan);
       return;
     }
     if (lastError) showError(lastError);

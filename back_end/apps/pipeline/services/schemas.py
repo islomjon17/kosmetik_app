@@ -1,10 +1,56 @@
-from typing import Literal, Optional
+from types import UnionType
+from typing import Any, Literal, Optional, Union, get_args, get_origin
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+
+def _contains_list(annotation: Any) -> bool:
+    origin = get_origin(annotation)
+    if origin is list:
+        return True
+    if origin in {Union, UnionType}:
+        return any(get_origin(arg) is list for arg in get_args(annotation))
+    return False
+
+
+def _literal_lookup(annotation: Any) -> dict[str, Any]:
+    origin = get_origin(annotation)
+    if origin is Literal:
+        return {str(arg).casefold(): arg for arg in get_args(annotation)}
+    if origin in {Union, UnionType}:
+        for arg in get_args(annotation):
+            if get_origin(arg) is Literal:
+                return {str(item).casefold(): item for item in get_args(arg)}
+    return {}
 
 
 class Strict(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+    model_config = ConfigDict(extra="ignore")
+
+    @model_validator(mode="before")
+    @classmethod
+    def _normalize_llm_payload(cls, data: Any) -> Any:
+        if not isinstance(data, dict):
+            return data
+        working = dict(data)
+        for field_name, field_info in cls.model_fields.items():
+            if field_name not in working:
+                continue
+            value = working[field_name]
+            if value is None:
+                if _contains_list(field_info.annotation):
+                    working[field_name] = []
+                elif field_info.annotation is str and not field_info.is_required():
+                    working[field_name] = ""
+                continue
+            if isinstance(value, str):
+                stripped = value.strip()
+                literal_map = _literal_lookup(field_info.annotation)
+                if literal_map:
+                    working[field_name] = literal_map.get(stripped.casefold(), stripped)
+                else:
+                    working[field_name] = stripped
+        return working
 
 
 Category = Literal["skincare", "makeup", "other", "unknown"]

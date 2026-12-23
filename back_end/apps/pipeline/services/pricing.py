@@ -2,7 +2,7 @@ import json
 import logging
 import re
 import time
-from concurrent.futures import ThreadPoolExecutor
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime, timezone
 from urllib.parse import urlparse
 
@@ -67,12 +67,15 @@ def run_pricing(
 ) -> dict:
     channels_by_name: dict[str, dict] = {}
     pool = ThreadPoolExecutor(max_workers=4)
+    channel_deadline = deadline or (time.monotonic() + 50)
+    futures = {
+        pool.submit(_run_channel, channel, product, pages_out, seen_urls, seed_urls or [], channel_deadline): channel
+        for channel in PRICE_CHANNEL_ORDER
+    }
     try:
-        futures = {
-            pool.submit(_run_channel, channel, product, pages_out, seen_urls, seed_urls or [], deadline): channel
-            for channel in PRICE_CHANNEL_ORDER
-        }
-        for future, channel in futures.items():
+        wait_timeout = max(5.0, channel_deadline - time.monotonic() + 4.0)
+        for future in as_completed(futures, timeout=wait_timeout):
+            channel = futures[future]
             try:
                 channels_by_name[channel] = future.result()
             except Exception as exc:
@@ -84,8 +87,18 @@ def run_pricing(
                     None,
                     f"Tekshirib bo‘lmadi: {label} manbalarini yuklashda xatolik yuz berdi.",
                 )
+    except TimeoutError:
+        for future, channel in futures.items():
+            if channel not in channels_by_name:
+                label = CHANNEL_LABELS[channel]
+                channels_by_name[channel] = _channel_result(
+                    channel,
+                    ChannelStatus.FAILED,
+                    None,
+                    f"Tekshirib bo‘lmadi: {label} manbalarini yuklashda xatolik yuz berdi.",
+                )
     finally:
-        pool.shutdown(wait=False)
+        pool.shutdown(wait=False, cancel_futures=True)
 
     channels = [channels_by_name[ch] for ch in PRICE_CHANNEL_ORDER]
     found_offers = []
@@ -137,6 +150,8 @@ def _is_non_offer_subpage(channel: str, url: str) -> bool:
     path = (urlparse(url).path or "").lower().rstrip("/")
     if channel == "uzum_market":
         return path.endswith("/reviews") or "/product/" not in path
+    if channel == "instagram":
+        return path.startswith("/popular") or path.startswith("/explore") or path.startswith("/tags")
     return False
 
 
@@ -469,7 +484,7 @@ def _verify_offer(channel: str, product: dict, offer: dict, page: FetchedPage, s
     original_price = price
     original_currency = currency
     uzs = _to_uzs(price, currency)
-    if uzs is None:
+    if uzs is None or uzs < 5000:
         return None
     seller = (offer.get("seller_name") or "").strip()
     if not seller:

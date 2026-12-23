@@ -68,7 +68,13 @@ Vazifa: shu sahifada AYNAN shu mahsulotning ingredientlar (INCI) ro‘yxati borm
 - ingredients: sahifadagi tartibda, sahifada yozilganidek.
 - Sahifa boshqa mahsulot yoki boshqa variant haqida bo‘lsa, found = false.
 - Ro‘yxat bo‘lmasa, found = false, ingredients = [], full_inci_text = "" (null emas).
-Javob faqat JSON: {{"found": bool, "ingredients": [string], "full_inci_text": string}}
+Kutilayotgan JSON strukturasi namunasi (faqat format namunasi, ingredientlarni faqat berilgan sahifadan ol):
+{{
+  "found": true,
+  "ingredients": ["Aqua", "Glycerin"],
+  "full_inci_text": "Aqua, Glycerin"
+}}
+Javob faqat JSON.
 {STRICT_RULE}
 """.strip()
 
@@ -94,6 +100,19 @@ Qoidalar:
         "function": string | null,
         "benefits": string | null,
         "possible_negative_effects": string | null
+      }
+    ]
+  }
+Kutilayotgan JSON strukturasi namunasi (faqat format namunasi, tarkibni faqat kirish ro‘yxatidan ol):
+  {
+    "summary": "Tarkib asosiy namlantiruvchi moddalardan iborat.",
+    "items": [
+      {
+        "inci_name": "Glycerin",
+        "name_uz": "Glitserin",
+        "function": "Namlantiruvchi (humektant)",
+        "benefits": "Terida namlikni ushlab turishga yordam beradi.",
+        "possible_negative_effects": null
       }
     ]
   }
@@ -130,12 +149,14 @@ Senga mahsulot, kanal nomi va bitta sahifa (yoki post) matni beriladi.
 Vazifa: sahifadagi xarid takliflarini ajratish.
 Har bir taklif uchun:
 - product_title: sahifadagi mahsulot nomi.
-- price: son (faqat sahifada yozilgan narx).
+- price: son (faqat sahifada yozilgan haqiqiy sotuv narxi).
 - currency: UZS | USD | RUB | other.
 - seller_name: sotuvchi, do‘kon, kanal yoki akkaunt nomi, sahifada ko‘rsatilganidek; aniqlanmasa null.
 - in_stock: true | false | null.
 - variant_text: hajm/ottenka/to‘plam haqidagi matn yoki null.
-Narx yozilmagan bo‘lsa, bu taklif emas — uni kiritma.
+Qoidalar:
+- Narx yozilmagan bo‘lsa, bu taklif emas — uni kiritma.
+- Layk (likes), ko‘rish (views), obunachi (followers), postlar soni, chegirma foizi yoki izohlar sonini ASLO narx deb olma!
 Javob faqat JSON: {{"offers": [...]}}
 {STRICT_RULE}
 """.strip()

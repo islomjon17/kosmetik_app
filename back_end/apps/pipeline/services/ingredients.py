@@ -15,7 +15,7 @@ from apps.pipeline.services.verification import verify_ingredient, verify_url
 
 logger = logging.getLogger("apps.pipeline")
 
-INCI_SPLIT_RE = re.compile(r"[,;\n•]+")
+INCI_SPLIT_RE = re.compile(r"(?:[,;](?![^(]*\))|[\n•])+")
 PREFERRED_HOSTS = (
     "incidecoder.com",
     "inkeedecoder.com",
@@ -159,11 +159,17 @@ def _is_preferred(url: str) -> bool:
 
 
 def _title_matches(brand: str, name: str, title: str) -> bool:
-    need = tokenize(f"{brand} {core_name(name)}")
     have = tokenize(title)
-    if not need or not have:
+    if not have:
         return False
-    return len(need & have) >= max(1, min(2, len(need)))
+    brand_tokens = tokenize(brand)
+    if brand_tokens and not (brand_tokens & have):
+        return False
+    name_tokens = tokenize(core_name(name))
+    if not name_tokens:
+        return False
+    matched = len(name_tokens & have)
+    return matched >= len(name_tokens) or (len(name_tokens) >= 4 and matched >= len(name_tokens) - 1)
 
 
 def _extract_from_page(brand: str, name: str, variant: str, page: FetchedPage) -> tuple[list[str], str]:
@@ -348,10 +354,15 @@ def _host_priority(url: str) -> int:
 
 def _rank_urls(results, seen_urls: set[str]):
     unique = dedupe_by_url(results, lambda item: item.url)
+    filtered = []
     for item in unique:
+        host = domain_of(item.url)
+        if ("incidecoder.com" in host or "inkeedecoder.com" in host) and "/products/" not in item.url:
+            continue
         seen_urls.add(item.url)
-    unique.sort(key=lambda r: _host_priority(r.url))
-    return unique
+        filtered.append(item)
+    filtered.sort(key=lambda r: _host_priority(r.url))
+    return filtered
 
 
 def _jaccard(a: list[str], b: list[str]) -> float:
