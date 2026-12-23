@@ -313,6 +313,115 @@ def expand_queries(product: dict, suffixes: list[str], *, limit: int | None = No
     return queries
 
 
+CJK_RE = re.compile(r"[\u4e00-\u9fff]{2,}")
+REGION_HL = {"uz": "en", "ru": "ru", "cn": "zh-cn", "global": "en"}
+
+
+def search_regions() -> list[str]:
+    from django.conf import settings
+
+    raw = getattr(settings, "SEARCH_REGIONS", None) or ["uz", "ru", "cn"]
+    if isinstance(raw, str):
+        raw = [part.strip() for part in raw.split(",")]
+    regions = []
+    for item in raw:
+        code = str(item).strip().lower()
+        if code in {"uz", "ru", "cn"} and code not in regions:
+            regions.append(code)
+    return regions or ["uz"]
+
+
+def international_regions() -> list[str]:
+    return [region for region in search_regions() if region in {"ru", "cn"}]
+
+
+def chinese_visible_name(product: dict) -> str:
+    text = " ".join(
+        str(product.get(key) or "")
+        for key in ("visible_text", "brand", "name")
+    )
+    found = CJK_RE.findall(text)
+    return collapse_ws(" ".join(found[:4]))
+
+
+def regional_queries(product: dict, purpose: str) -> list[dict]:
+    from django.conf import settings
+
+    cap = max(1, int(getattr(settings, "INTERNATIONAL_SEARCH_MAX_QUERIES", 4) or 4))
+    brand = product.get("brand") or ""
+    name = core_name(product.get("name") or "")
+    base = collapse_ws(f"{brand} {name}")
+    cn_base = chinese_visible_name(product) or base
+    if not base and not cn_base:
+        return []
+
+    templates = {
+        "ingredients": {
+            "ru": [
+                f'"{base}" состав INCI',
+                f'"{base}" состав (site:goldapple.ru OR site:letu.ru OR site:rivegauche.ru OR site:randewoo.ru OR site:kosmetista.ru OR site:makeupstore.ru)',
+            ],
+            "cn": [f'"{cn_base}" 成分', f'"{cn_base}" 成分 site:bevol.cn'],
+        },
+        "reviews": {
+            "ru": [
+                f'"{base}" отзывы (site:irecommend.ru OR site:otzovik.com OR site:kosmetista.ru)',
+                f'"{base}" отзывы (site:goldapple.ru OR site:ozon.ru OR site:wildberries.ru)',
+            ],
+            "cn": [
+                f'"{cn_base}" 评价 (site:zhihu.com OR site:bevol.cn)',
+                f'"{cn_base}" 评价 (site:jd.com OR site:tmall.com OR site:xiaohongshu.com)',
+            ],
+        },
+        "pricing": {
+            "ru": [
+                f'"{base}" купить цена (site:goldapple.ru OR site:letu.ru OR site:rivegauche.ru OR site:randewoo.ru)',
+                f'"{base}" цена (site:ozon.ru OR site:wildberries.ru OR site:market.yandex.ru)',
+            ],
+            "cn": [
+                f'"{cn_base}" 价格 (site:jd.com OR site:tmall.com)',
+                f'"{cn_base}" 价格 (site:taobao.com OR site:vip.com)',
+            ],
+        },
+    }
+    queries: list[dict] = []
+    for region in international_regions():
+        for query in templates.get(purpose, {}).get(region, []):
+            item = {"region": region, "query": collapse_ws(query), "hl": REGION_HL[region], "gl": region}
+            if item["query"] and item not in queries:
+                queries.append(item)
+            if len(queries) >= cap:
+                return queries
+    return queries
+
+
+def region_from_url(url: str) -> str:
+    host = (urlparse(url or "").netloc or "").lower()
+    if host.startswith("www."):
+        host = host[4:]
+    ru_hosts = (
+        "irecommend.ru",
+        "otzovik.com",
+        "kosmetista.ru",
+        "goldapple.ru",
+        "ozon.ru",
+        "wildberries.ru",
+        "letu.ru",
+        "rivegauche.ru",
+        "randewoo.ru",
+        "makeupstore.ru",
+        "market.yandex.ru",
+    )
+    cn_hosts = ("zhihu.com", "bevol.cn", "jd.com", "tmall.com", "taobao.com", "xiaohongshu.com", "vip.com")
+    if host.endswith(".uz") or host in {"uzum.uz", "makeup.uz"}:
+        return "uz"
+    if host.endswith(".ru") or any(host == item or host.endswith("." + item) for item in ru_hosts):
+        return "ru"
+    if host.endswith(".cn") or any(host == item or host.endswith("." + item) for item in cn_hosts):
+        return "cn"
+    return "global"
+
+
 def normalize_result_url(url: str) -> str:
     parsed = urlparse(url or "")
     host = (parsed.netloc or "").lower()

@@ -7,7 +7,14 @@ from django.conf import settings
 from apps.core.enums import ModuleStatus
 from apps.pipeline.services.fetcher import FetchedPage, domain_of, fetch_page
 from apps.pipeline.services.llm_client import LLMError, chat_json, llm_configured
-from apps.pipeline.services.normalize import core_name, dedupe_by_url, expand_queries, normalize_text, tokenize
+from apps.pipeline.services.normalize import (
+    core_name,
+    dedupe_by_url,
+    expand_queries,
+    normalize_text,
+    regional_queries,
+    tokenize,
+)
 from apps.pipeline.services.prompts.texts import EXPLAIN_INGREDIENTS_SYSTEM, EXTRACT_INGREDIENTS_SYSTEM
 from apps.pipeline.services.schemas import ExtractedIngredients, IngredientExplanation, SearchResult
 from apps.pipeline.services.search_providers import SearchError, get_search
@@ -26,6 +33,13 @@ PREFERRED_HOSTS = (
     "paulaschoice.com",
     "sephora.com",
     "ulta.com",
+    "goldapple.ru",
+    "letu.ru",
+    "rivegauche.ru",
+    "randewoo.ru",
+    "kosmetista.ru",
+    "makeupstore.ru",
+    "bevol.cn",
 )
 
 
@@ -77,27 +91,29 @@ def run_ingredients(
     unique = _rank_urls(results, seen_urls)
     extracted_lists: list[tuple[list[str], str, FetchedPage]] = []
     fetch_failures = 0
-    for idx, item in enumerate(unique[:7]):
-        if deadline and time.monotonic() >= deadline:
-            break
-        if len(extracted_lists) >= 2:
-            break
-        if len(extracted_lists) == 1 and _is_preferred(extracted_lists[0][2].final_url or extracted_lists[0][2].url) and idx >= 3:
-            break
-        page = fetch_page(item.url)
-        pages_out[page.final_url or item.url] = page
-        seen_urls.add(item.url)
-        if page.final_url:
-            seen_urls.add(page.final_url)
-        if not page.ok:
-            fetch_failures += 1
-            continue
-        ingredients, full_text = _extract_from_page(brand, name, variant, page)
-        verified = [ing for ing in ingredients if verify_ingredient(ing, page.text + " " + page.html)]
-        if ingredients and len(verified) < max(1, int(len(ingredients) * 0.7)):
-            continue
-        if verified:
-            extracted_lists.append((verified, full_text or ", ".join(verified), page))
+    fetch_failures += _collect_ingredient_pages(
+        unique, brand, name, variant, pages_out, seen_urls, extracted_lists, deadline
+    )
+
+    if not extracted_lists:
+        extra = []
+        try:
+            search = get_search()
+            for item in regional_queries(product, "ingredients"):
+                if deadline and time.monotonic() >= deadline:
+                    break
+                try:
+                    extra.extend(search.search(item["query"], lang=item["hl"], num=5, gl=item["gl"]))
+                except SearchError:
+                    search_failed = True
+        except SearchError:
+            search_failed = True
+        if extra:
+            unique_extra = _rank_urls(extra, seen_urls)
+            fetch_failures += _collect_ingredient_pages(
+                unique_extra, brand, name, variant, pages_out, seen_urls, extracted_lists, deadline
+            )
+            unique = unique + unique_extra
 
     if not extracted_lists:
         if fetch_failures and not unique:
@@ -153,9 +169,103 @@ def run_ingredients(
     }
 
 
+def _collect_ingredient_pages(
+    unique,
+    brand: str,
+    name: str,
+    variant: str,
+    pages_out: dict[str, FetchedPage],
+    seen_urls: set[str],
+    extracted_lists: list[tuple[list[str], str, FetchedPage]],
+    deadline: float | None,
+) -> int:
+    fetch_failures = 0
+    for idx, item in enumerate(unique[:7]):
+        if deadline and time.monotonic() >= deadline:
+            break
+        if len(extracted_lists) >= 2:
+            break
+        if len(extracted_lists) == 1 and _is_preferred(extracted_lists[0][2].final_url or extracted_lists[0][2].url) and idx >= 3:
+            break
+        page = fetch_page(item.url)
+        pages_out[page.final_url or item.url] = page
+        seen_urls.add(item.url)
+        if page.final_url:
+            seen_urls.add(page.final_url)
+        if not page.ok:
+            fetch_failures += 1
+            continue
+        if not _page_matches_product(brand, name, page):
+            continue
+        ingredients, full_text = _extract_from_page(brand, name, variant, page)
+        cleaned = [item for item in (_clean_ingredient_name(ing) for ing in ingredients) if item]
+        verified = [ing for ing in cleaned if verify_ingredient(ing, page.text + " " + page.html)]
+        if cleaned and len(verified) < max(1, int(len(cleaned) * 0.7)):
+            continue
+        if len(verified) >= 3:
+            extracted_lists.append((verified, full_text or ", ".join(verified), page))
+    return fetch_failures
+
+
 def _is_preferred(url: str) -> bool:
     host = domain_of(url)
     return any(h in host for h in PREFERRED_HOSTS)
+
+
+INGREDIENT_JUNK_RE = re.compile(
+    r"(\||---|成分名称|安全风险|使用目的|本产品|本商品|孕妇慎用|主要功效|保湿成分|抗氧化成分|舒缓成分|风险成分|参考价格|"
+    r"\b(warnings?|pharmacist|description|efficacy|specifications?|moisturiz\w*|improves?|restores?|supports?|soothes?|reduces?|contains|treat|cure|skin)\b)",
+    re.IGNORECASE,
+)
+
+
+def _clean_ingredient_name(raw: str) -> str | None:
+    text = (raw or "").strip(" .;:-")
+    if "|" in text:
+        cells = [cell.strip() for cell in text.strip("|").split("|")]
+        text = next((cell for cell in cells if cell and not set(cell) <= {"-"}), "")
+    if not text or INGREDIENT_JUNK_RE.search(text):
+        return None
+    if ":" in text or text.endswith("."):
+        return None
+    if re.search(r"\b(ingredient name|what it does|what-it-does)\b", text, re.IGNORECASE):
+        return None
+    if re.fullmatch(r"\d+\s*种", text):
+        return None
+    if len(text) > 90 or len(text.split()) > 6:
+        return None
+    if not re.search(r"[\u4e00-\u9fff]", text) and len(text) < 2:
+        return None
+    return text
+
+
+def _ingredients_from_cn_table(text: str) -> list[str]:
+    names: list[str] = []
+    for line in (text or "").splitlines():
+        if not line.strip().startswith("|"):
+            continue
+        cleaned = _clean_ingredient_name(line)
+        if cleaned and cleaned not in names:
+            names.append(cleaned)
+    return names if len(names) >= 3 else []
+
+
+def _page_matches_product(brand: str, name: str, page: FetchedPage) -> bool:
+    hay = f"{page.title or ''} {page.text or ''}"
+    hay_l = hay.lower()
+    hay_tokens = tokenize(hay)
+    brand_l = (brand or "").strip().lower()
+    brand_tokens = tokenize(brand)
+    brand_hit = bool(brand_l and brand_l in hay_l) or bool(brand_tokens and (brand_tokens & hay_tokens))
+    if not brand_hit:
+        return False
+    generic = {"moist", "essence", "lotion", "cream", "serum", "toner", "gel", "anti", "oxidant", "care", "skin"}
+    name_tokens = [tok for tok in tokenize(core_name(name)) if tok not in brand_tokens and len(tok) > 3]
+    distinctive = [tok for tok in name_tokens if tok not in generic]
+    check = distinctive or name_tokens
+    if not check:
+        return True
+    return any(tok in hay_tokens or tok in hay_l for tok in check)
 
 
 def _title_matches(brand: str, name: str, title: str) -> bool:
@@ -174,6 +284,9 @@ def _title_matches(brand: str, name: str, title: str) -> bool:
 
 def _extract_from_page(brand: str, name: str, variant: str, page: FetchedPage) -> tuple[list[str], str]:
     heuristic = _heuristic_inci(page.text)
+    table_ings = _ingredients_from_cn_table(page.text)
+    if len(table_ings) > len(heuristic):
+        heuristic = table_ings
     page_url = page.final_url or page.url
     if _is_preferred(page_url) and len(heuristic) >= 5 and _title_matches(brand, name, page.title):
         return heuristic, ", ".join(heuristic)
@@ -203,7 +316,7 @@ def _heuristic_inci(text: str) -> list[str]:
     if not text:
         return []
     lowered = text.lower()
-    markers = ["ingredients:", "ingredient list", "inci:", "состав:", "tarkibi:"]
+    markers = ["ingredients:", "ingredient list", "inci:", "состав:", "tarkibi:", "成分:", "成分："]
     start = -1
     for marker in markers:
         idx = lowered.find(marker)
@@ -219,13 +332,8 @@ def _heuristic_inci(text: str) -> list[str]:
     cleaned = []
     for part in parts:
         part = re.sub(r"^(?:[A-Z0-9]{4,}\s+)?ingredients?\s*[:\-]\s*", "", part, flags=re.IGNORECASE).strip(" .;:-")
-        low = part.lower()
-        if (
-            2 <= len(part) <= 80
-            and not low.startswith("http")
-            and "could not be recognized" not in low
-            and "ingredients analysis" not in low
-        ):
+        part = _clean_ingredient_name(part)
+        if part:
             cleaned.append(part)
         if len(cleaned) >= 80:
             break

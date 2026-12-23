@@ -1,3 +1,4 @@
+import re
 from urllib.parse import urlparse
 
 import httpx
@@ -94,6 +95,48 @@ def verify_author(author: str | None, source_text: str) -> str | None:
 
 def verify_price(price: float, source_text: str, json_ld_text: str = "") -> bool:
     return price_appears_in_text(price, source_text) or price_appears_in_text(price, json_ld_text)
+
+
+RUB_MARK_RE = re.compile(r"(₽|руб(?:\.|лей|ля|ль)?|\brub\b)", re.IGNORECASE)
+CNY_MARK_RE = re.compile(r"(¥|￥|元|\bcny\b|\brmb\b)", re.IGNORECASE)
+
+
+def _currency_number_variants(price: float) -> set[str]:
+    target = int(round(price))
+    grouped = f"{target:,}"
+    return {
+        str(target),
+        grouped,
+        grouped.replace(",", " "),
+        grouped.replace(",", "."),
+        grouped.replace(",", "\u00a0"),
+    }
+
+
+def verify_currency_price(price: float, currency: str, source_text: str, json_ld_text: str = "") -> bool:
+    currency = (currency or "").upper()
+    blob = f"{source_text or ''}\n{json_ld_text or ''}"
+    if not blob or price <= 0:
+        return False
+    haystack = blob.replace("\u00a0", " ")
+    if currency == "UZS":
+        return verify_price(price, source_text, json_ld_text)
+    if currency == "USD":
+        marker = re.compile(r"(\$|\busd\b)", re.IGNORECASE)
+    elif currency == "RUB":
+        marker = RUB_MARK_RE
+    elif currency == "CNY":
+        marker = CNY_MARK_RE
+    else:
+        return False
+    if currency.lower() in haystack.lower() and price_appears_in_text(price, haystack):
+        return True
+    for variant in _currency_number_variants(price):
+        for match in re.finditer(re.escape(variant), haystack):
+            window = haystack[max(0, match.start() - 8) : min(len(haystack), match.end() + 10)]
+            if marker.search(window):
+                return True
+    return False
 
 
 def channel_url_matches(channel: str, url: str) -> bool:

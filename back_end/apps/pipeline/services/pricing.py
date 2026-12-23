@@ -23,16 +23,23 @@ from apps.pipeline.services.normalize import (
     expand_queries,
     extract_prices,
     extract_volume,
+    international_regions,
     looks_like_bundle,
     parse_price_number,
     price_appears_in_text,
+    regional_queries,
     tokenize,
     volumes_match,
 )
 from apps.pipeline.services.prompts.texts import EXTRACT_OFFERS_SYSTEM, MATCH_OFFER_SYSTEM
 from apps.pipeline.services.schemas import ExtractedOffers, OfferMatch, SearchResult
 from apps.pipeline.services.search_providers import SearchError, get_search
-from apps.pipeline.services.verification import channel_url_matches, verify_price, verify_url
+from apps.pipeline.services.verification import (
+    channel_url_matches,
+    verify_currency_price,
+    verify_price,
+    verify_url,
+)
 
 logger = logging.getLogger("apps.pipeline")
 
@@ -66,15 +73,25 @@ def run_pricing(
     deadline: float | None = None,
 ) -> dict:
     channels_by_name: dict[str, dict] = {}
-    pool = ThreadPoolExecutor(max_workers=4)
+    pool = ThreadPoolExecutor(max_workers=5)
     channel_deadline = deadline or (time.monotonic() + 50)
     futures = {
         pool.submit(_run_channel, channel, product, pages_out, seen_urls, seed_urls or [], channel_deadline): channel
         for channel in PRICE_CHANNEL_ORDER
     }
+    intl_future = pool.submit(_run_international, product, pages_out, seen_urls, channel_deadline)
+    international_offers: list[dict] = []
+    skip_logs: list[dict] = []
     try:
         wait_timeout = max(5.0, channel_deadline - time.monotonic() + 4.0)
-        for future in as_completed(futures, timeout=wait_timeout):
+        for future in as_completed(list(futures) + [intl_future], timeout=wait_timeout):
+            if future is intl_future:
+                try:
+                    international_offers, skip_logs = future.result()
+                except Exception:
+                    logger.exception("International pricing failed")
+                    skip_logs = [{"reason": "international_failed"}]
+                continue
             channel = futures[future]
             try:
                 channels_by_name[channel] = future.result()
@@ -97,6 +114,13 @@ def run_pricing(
                     None,
                     f"Tekshirib bo‘lmadi: {label} manbalarini yuklashda xatolik yuz berdi.",
                 )
+        if not intl_future.done():
+            skip_logs.append({"reason": "international_timeout"})
+        elif not international_offers and not skip_logs:
+            try:
+                international_offers, skip_logs = intl_future.result(timeout=0)
+            except Exception:
+                skip_logs = [{"reason": "international_timeout"}]
     finally:
         pool.shutdown(wait=False, cancel_futures=True)
 
@@ -143,6 +167,8 @@ def run_pricing(
         "channels": channels,
         "best_overall": best,
         "message": message,
+        "international_offers": international_offers,
+        "skip_logs": skip_logs,
     }
 
 
@@ -599,4 +625,192 @@ def _channel_result(channel: str, status: str, offer: dict | None, message: str)
         "status": status,
         "offer": offer,
         "message": message,
+    }
+
+
+RU_MARKET_HOSTS = (
+    "goldapple.ru",
+    "letu.ru",
+    "rivegauche.ru",
+    "randewoo.ru",
+    "ozon.ru",
+    "wildberries.ru",
+    "market.yandex.ru",
+)
+CN_MARKET_HOSTS = ("jd.com", "tmall.com", "taobao.com", "vip.com")
+RUB_PRICE_RE = re.compile(
+    r"(?:(?P<a>\d{1,3}(?:[ \u00a0]\d{3})+|\d+)(?:[.,]\d{1,2})?\s*(?:₽|руб(?:\.|лей|ля|ль)?)|(?:₽|руб)\s*(?P<b>\d{1,3}(?:[ \u00a0]\d{3})+|\d+))",
+    re.IGNORECASE,
+)
+CNY_PRICE_RE = re.compile(
+    r"(?:(?:¥|￥|CNY|RMB)\s*(?P<a>\d+(?:[.,]\d{1,2})?)|(?P<b>\d+(?:[.,]\d{1,2})?)\s*(?:元|¥|￥))",
+    re.IGNORECASE,
+)
+
+
+BOT_PAGE_MARKERS = (
+    "captcha",
+    "are you a robot",
+    "verify you are human",
+    "подтвердите, что вы не робот",
+    "я не робот",
+    "请完成安全验证",
+    "滑动验证",
+    "login required",
+    "sign in to continue",
+)
+
+
+def _is_blocked_page(page: FetchedPage) -> bool:
+    if page.error == "blocked" or page.status in {401, 403, 429}:
+        return True
+    blob = f"{page.title or ''} {page.text[:800] or ''}".lower()
+    return any(marker in blob for marker in BOT_PAGE_MARKERS) and len((page.text or "").strip()) < 1200
+
+
+def _host_matches(url: str, hosts: tuple[str, ...]) -> bool:
+    host = domain_of(url)
+    return any(host == item or host.endswith("." + item) for item in hosts)
+
+
+def _international_region_for_url(url: str) -> str | None:
+    if _host_matches(url, RU_MARKET_HOSTS):
+        return "ru"
+    if _host_matches(url, CN_MARKET_HOSTS) or domain_of(url).endswith(".cn"):
+        return "cn"
+    return None
+
+
+def _parse_regional_price(text: str, region: str) -> tuple[float, str] | None:
+    pattern = RUB_PRICE_RE if region == "ru" else CNY_PRICE_RE
+    currency = "RUB" if region == "ru" else "CNY"
+    match = pattern.search(text or "")
+    if not match:
+        return None
+    raw = match.group("a") or match.group("b") or ""
+    value = parse_price_number(raw)
+    if not value:
+        return None
+    return value, currency
+
+
+def _to_optional_uzs(price: float, currency: str) -> float | None:
+    rate = ""
+    if currency == "RUB":
+        rate = settings.RUB_TO_UZS_RATE
+    elif currency == "CNY":
+        rate = settings.CNY_TO_UZS_RATE
+    elif currency == "USD":
+        rate = settings.USD_TO_UZS_RATE
+    if not rate:
+        return None
+    try:
+        return round(float(price) * float(rate), 2)
+    except ValueError:
+        return None
+
+
+def _run_international(product, pages_out, seen_urls, deadline) -> tuple[list[dict], list[dict]]:
+    regions = international_regions()
+    if not regions:
+        return [], []
+    results = []
+    skip_logs: list[dict] = []
+    try:
+        search = get_search()
+        for item in regional_queries(product, "pricing"):
+            if item["region"] not in regions:
+                continue
+            if deadline and time.monotonic() >= deadline:
+                break
+            try:
+                results.extend(search.search(item["query"], lang=item["hl"], num=5, gl=item["gl"]))
+            except SearchError:
+                skip_logs.append({"reason": "search_failed", "region": item["region"], "query": item["query"]})
+    except SearchError:
+        return [], [{"reason": "search_not_configured"}]
+
+    offers: list[dict] = []
+    fetched = 0
+    for item in dedupe_by_url(results, lambda row: row.url):
+        if deadline and time.monotonic() >= deadline:
+            break
+        if fetched >= 6 or len(offers) >= 4:
+            break
+        region = _international_region_for_url(item.url)
+        if region not in regions:
+            continue
+        seen_urls.add(item.url)
+        fetched += 1
+        page = fetch_page(item.url)
+        pages_out[page.final_url or item.url] = page
+        if page.final_url:
+            seen_urls.add(page.final_url)
+        if _is_blocked_page(page):
+            skip_logs.append({"url": item.url, "reason": "blocked_or_login", "region": region})
+            continue
+        if not page.ok:
+            skip_logs.append({"url": item.url, "reason": page.error or "fetch_failed", "region": region})
+            continue
+        verified = _verify_international_offer(product, page, seen_urls, region)
+        if verified:
+            offers.append(verified)
+    return offers, skip_logs
+
+
+def _verify_international_offer(product: dict, page: FetchedPage, seen_urls: set[str], region: str) -> dict | None:
+    url = page.final_url or page.url
+    blob = (
+        f"{page.text}\n{page.html}\n{json.dumps(page.json_ld, ensure_ascii=False)}\n"
+        f"{json.dumps(page.open_graph, ensure_ascii=False)}\n{json.dumps(page.microdata, ensure_ascii=False)}"
+    )
+    parsed = _parse_regional_price(blob, region)
+    currency = "RUB" if region == "ru" else "CNY"
+    price = None
+    for block in page.json_ld:
+        offers = block.get("offers") or block
+        if isinstance(offers, dict):
+            offers = [offers]
+        if not isinstance(offers, list):
+            continue
+        for offer in offers:
+            if not isinstance(offer, dict):
+                continue
+            raw_currency = str(offer.get("priceCurrency") or "").upper()
+            raw_price = parse_price_number(str(offer.get("price") or offer.get("lowPrice") or ""))
+            if raw_price and raw_currency in {"RUB", "CNY", "USD"}:
+                price = raw_price
+                currency = raw_currency
+                break
+        if price:
+            break
+    if price is None and parsed:
+        price, currency = parsed
+    if price is None:
+        return None
+    if not verify_currency_price(price, currency, blob):
+        return None
+    title = page.title or ""
+    if looks_like_bundle(title) and not looks_like_bundle(f"{product.get('name')} {product.get('variant') or ''}"):
+        return None
+    if not volumes_match(product.get("variant"), title + " " + page.text[:400]):
+        return None
+    if not _product_tokens_match(product, title + " " + page.text[:500]):
+        return None
+    marketplace = domain_of(url)
+    seller = (page.open_graph.get("og:site_name") or "").strip() or marketplace
+    if seller.lower() not in blob.lower() and marketplace not in blob.lower() and seller != marketplace:
+        return None
+    ok, _ = verify_url(url, seen_urls, live_check=False)
+    if not ok:
+        return None
+    return {
+        "region": region,
+        "marketplace": marketplace,
+        "seller_name": seller,
+        "price": price,
+        "currency": currency,
+        "price_uzs": _to_optional_uzs(price, currency),
+        "url": url,
+        "product_title": title,
     }

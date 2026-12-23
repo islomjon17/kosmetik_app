@@ -114,6 +114,7 @@ class ReviewItem(models.Model):
     review_date = models.CharField(max_length=40, blank=True, default="")
     source_url = models.URLField(max_length=1000)
     source_name = models.CharField(max_length=200)
+    source_region = models.CharField(max_length=10, blank=True, default="")
     quote_verified = models.BooleanField(default=False)
 
     class Meta:
@@ -159,6 +160,22 @@ class PriceOffer(models.Model):
                 name="found_offer_requires_price_seller_url",
             ),
         ]
+
+
+class InternationalOffer(models.Model):
+    scan = models.ForeignKey(ScanRequest, on_delete=models.CASCADE, related_name="international_offers")
+    region = models.CharField(max_length=2)
+    marketplace = models.CharField(max_length=200)
+    seller_name = models.CharField(max_length=300)
+    price = models.DecimalField(max_digits=14, decimal_places=2)
+    currency = models.CharField(max_length=3)
+    price_uzs = models.DecimalField(max_digits=14, decimal_places=2, null=True, blank=True)
+    url = models.URLField(max_length=1000)
+    product_title = models.CharField(max_length=500, blank=True, default="")
+    checked_at = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        ordering = ["region", "price"]
 
 
 class SourceLink(models.Model):

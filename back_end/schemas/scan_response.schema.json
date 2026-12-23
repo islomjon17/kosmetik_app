@@ -501,6 +501,9 @@
         },
         "source_name": {
           "type": "string"
+        },
+        "source_region": {
+          "enum": ["uz", "ru", "cn", "global"]
         }
       }
     },
@@ -801,6 +804,45 @@
             }
           ],
           "items": false
+        },
+        "international_offers": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "region",
+              "marketplace",
+              "seller_name",
+              "price",
+              "currency",
+              "price_uzs",
+              "url"
+            ],
+            "properties": {
+              "region": {
+                "enum": ["ru", "cn"]
+              },
+              "marketplace": {
+                "type": "string"
+              },
+              "seller_name": {
+                "type": "string"
+              },
+              "price": {
+                "type": "number"
+              },
+              "currency": {
+                "enum": ["RUB", "CNY", "USD"]
+              },
+              "price_uzs": {
+                "type": ["number", "null"]
+              },
+              "url": {
+                "$ref": "#/$defs/httpUrl"
+              }
+            }
+          }
         },
         "best_overall": {
           "oneOf": [

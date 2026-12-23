@@ -29,6 +29,10 @@ BLOCKED_MARKERS = (
     "sign in to continue",
     "log in to instagram",
     "you must log in",
+    "подтвердите, что вы не робот",
+    "я не робот",
+    "请完成安全验证",
+    "滑动验证",
 )
 
 

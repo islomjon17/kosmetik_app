@@ -7,6 +7,7 @@ from apps.core.enums import ScanStatus, TERMINAL_SCAN_STATUSES
 from apps.core.exceptions import Conflict
 from apps.scans.models import (
     IngredientReport,
+    InternationalOffer,
     PipelineStepLog,
     PriceOffer,
     ReviewReport,
@@ -124,6 +125,7 @@ class ScanRetryView(APIView):
         IngredientReport.objects.filter(scan=scan).delete()
         ReviewReport.objects.filter(scan=scan).delete()
         PriceOffer.objects.filter(scan=scan).delete()
+        InternationalOffer.objects.filter(scan=scan).delete()
         SourceLink.objects.filter(scan=scan).delete()
         PipelineStepLog.objects.filter(scan=scan).delete()
 

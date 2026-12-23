@@ -6,7 +6,14 @@ from django.conf import settings
 from apps.core.enums import ModuleStatus
 from apps.pipeline.services.fetcher import FetchedPage, domain_of, extract_telegram_posts, fetch_page
 from apps.pipeline.services.llm_client import LLMError, chat_json, llm_configured
-from apps.pipeline.services.normalize import dedupe_by_url, expand_queries, quote_in_source, similarity
+from apps.pipeline.services.normalize import (
+    dedupe_by_url,
+    expand_queries,
+    quote_in_source,
+    region_from_url,
+    regional_queries,
+    similarity,
+)
 from apps.pipeline.services.prompts.texts import EXTRACT_REVIEWS_SYSTEM, SUMMARIZE_REVIEWS_SYSTEM
 from apps.pipeline.services.schemas import ExtractedReviews, ReviewSummary, SearchResult
 from apps.pipeline.services.search_providers import SearchError, get_search
@@ -17,10 +24,19 @@ logger = logging.getLogger("apps.pipeline")
 PREFERRED_REVIEW_HOSTS = (
     "irecommend.ru",
     "otzovik.com",
+    "kosmetista.ru",
+    "goldapple.ru",
     "makeupalley.com",
     "sephora.com",
     "ulta.com",
     "iherb.com",
+    "bevol.cn",
+    "zhihu.com",
+    "ozon.ru",
+    "wildberries.ru",
+    "jd.com",
+    "tmall.com",
+    "xiaohongshu.com",
 )
 SECONDARY_REVIEW_HOSTS = (
     "uzum.uz",
@@ -32,7 +48,7 @@ TERTIARY_REVIEW_HOSTS = (
     "telegram.me",
     "instagram.com",
 )
-UNUSABLE_REVIEW_HOSTS = ("reddit.com", "ozon.uz", "wildberries.uz", "goldapple.ru", "market.yandex.uz")
+UNUSABLE_REVIEW_HOSTS = ("reddit.com", "ozon.uz", "wildberries.uz", "market.yandex.uz")
 
 
 def _review_rank(url: str) -> int:
@@ -87,6 +103,13 @@ def run_reviews(
                 results.extend(search.search(query, num=6))
             except SearchError:
                 search_failed = True
+        for item in regional_queries(product, "reviews"):
+            if deadline and time.monotonic() >= deadline:
+                break
+            try:
+                results.extend(search.search(item["query"], lang=item["hl"], num=5, gl=item["gl"]))
+            except SearchError:
+                search_failed = True
     except SearchError:
         search_failed = True
 
@@ -96,6 +119,7 @@ def run_reviews(
     collected: list[dict] = []
     sources = []
     fetched_ok = 0
+    skip_logs: list[dict] = []
     unique_urls = dedupe_by_url(results, lambda item: item.url)
     unique_urls = [item for item in unique_urls if _review_rank(item.url) < 4]
     unique_urls.sort(
@@ -127,11 +151,16 @@ def run_reviews(
         pages_out[page.final_url or item.url] = page
         if page.final_url:
             seen_urls.add(page.final_url)
+        if page.error == "blocked" or page.status in {401, 403, 429}:
+            skip_logs.append({"url": item.url, "reason": "blocked_or_login", "region": region_from_url(item.url)})
+            continue
         if not page.ok or len(page.text.strip()) < 100:
             continue
         if deadline and time.monotonic() >= deadline:
             break
         fetched_ok += 1
+        if deadline and deadline - time.monotonic() < 8:
+            break
         extracted = _extract_reviews(brand, name, page)
         page_text = f"{page.text}\n{page.html}"
         tg_posts = extract_telegram_posts(page.html) if domain_of(page.final_url or page.url) in {"t.me", "telegram.me"} else []
@@ -168,6 +197,7 @@ def run_reviews(
                     "sentiment": review.get("sentiment") or "neutral",
                     "source_url": source_url,
                     "source_name": domain_of(source_url),
+                    "source_region": region_from_url(source_url),
                     "quote_verified": True,
                 }
             )
@@ -189,11 +219,15 @@ def run_reviews(
 
     if not positive and not negative:
         if fetched_ok == 0 and unique_urls:
-            return _empty(ModuleStatus.FAILED, "Tekshirib bo‘lmadi: sharh sahifalarini yuklab bo‘lmadi.")
-        return _empty(ModuleStatus.NOT_FOUND, "Bu mahsulot bo‘yicha ochiq manbalarda sharhlar topilmadi.")
+            empty = _empty(ModuleStatus.FAILED, "Tekshirib bo‘lmadi: sharh sahifalarini yuklab bo‘lmadi.")
+            empty["skip_logs"] = skip_logs
+            return empty
+        empty = _empty(ModuleStatus.NOT_FOUND, "Bu mahsulot bo‘yicha ochiq manbalarda sharhlar topilmadi.")
+        empty["skip_logs"] = skip_logs
+        return empty
 
     summary = ""
-    if llm_configured():
+    if llm_configured() and not (deadline and deadline - time.monotonic() < 8):
         try:
             parsed = chat_json(
                 system=SUMMARIZE_REVIEWS_SYSTEM,
@@ -215,6 +249,7 @@ def run_reviews(
         "negative_found_count": len(negative),
         "sources": sources,
         "message": message,
+        "skip_logs": skip_logs,
     }
 
 
@@ -328,4 +363,5 @@ def _empty(status: str, message: str) -> dict:
         "negative_found_count": 0,
         "sources": [],
         "message": message,
+        "skip_logs": [],
     }

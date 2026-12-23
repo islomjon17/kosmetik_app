@@ -338,6 +338,15 @@
 
   function reviewCard(item, positive) {
     const c = el("div", "rounded-2xl border border-stone-200 p-4 dark:border-night-line " + (positive ? "border-l-4 border-emerald-400" : "border-l-4 border-rose-400"));
+    const meta = el("div", "mb-2 flex flex-wrap items-center gap-2");
+    if (item.source_region) {
+      meta.appendChild(el(
+        "span",
+        "inline-flex rounded-full bg-stone-100 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-stone-700 dark:bg-night dark:text-stone-200",
+        String(item.source_region).toUpperCase()
+      ));
+    }
+    c.appendChild(meta);
     c.appendChild(el("p", "text-stone-800 dark:text-stone-100", "“" + item.text + "”"));
     c.appendChild(el("p", "mt-1.5 text-sm text-stone-600 dark:text-stone-300", "— " + (item.author_display || t("noAuthor"))));
     if (item.text_uz) {
@@ -398,6 +407,50 @@
     }
   }
 
+  function formatIntlPrice(offer) {
+    const symbols = { RUB: "₽", CNY: "¥", USD: "$" };
+    const symbol = symbols[offer.currency] || offer.currency || "";
+    try {
+      const locale = window.RemagnitI18n.lang === "ru" ? "ru-RU" : window.RemagnitI18n.lang === "en" ? "en-US" : "uz-UZ";
+      return new Intl.NumberFormat(locale).format(offer.price) + " " + symbol;
+    } catch (err) {
+      return String(offer.price) + " " + symbol;
+    }
+  }
+
+  function renderInternationalOffers(data) {
+    const wrap = el("div", "mt-5 border-t border-stone-200/80 pt-4 dark:border-night-line");
+    wrap.appendChild(el("h3", "mb-3 font-display text-xl text-stone-900 dark:text-stone-50", t("intlOffersTitle")));
+    const offers = data.international_offers || [];
+    if (!offers.length) {
+      wrap.appendChild(emptyCard(t("intlOffersMissing")));
+      return wrap;
+    }
+    const grid = el("div", "grid grid-cols-1 gap-3 sm:grid-cols-2");
+    offers.forEach(function (offer) {
+      const c = el("div", "flex flex-col justify-between rounded-[1.5rem] border border-stone-200 bg-white/95 p-4 shadow-sm dark:border-night-line dark:bg-night");
+      const top = el("div");
+      const head = el("div", "mb-2 flex flex-wrap items-center gap-2");
+      head.appendChild(el(
+        "span",
+        "inline-flex rounded-full bg-rose-50 px-2 py-0.5 text-[11px] font-bold uppercase tracking-wide text-brand dark:bg-rose-950/60 dark:text-rose-200",
+        String(offer.region || "").toUpperCase()
+      ));
+      head.appendChild(el("p", "text-sm font-semibold text-stone-800 dark:text-stone-100", offer.marketplace || offer.seller_name || ""));
+      top.appendChild(head);
+      top.appendChild(el("p", "text-xl font-semibold text-brand", formatIntlPrice(offer)));
+      if (offer.price_uzs != null) {
+        top.appendChild(el("p", "text-sm text-stone-600 dark:text-stone-300", t("approxUzs") + ": " + formatPrice(offer.price_uzs)));
+      }
+      top.appendChild(el("p", "text-sm text-stone-600 dark:text-stone-300", offer.seller_name || ""));
+      c.appendChild(top);
+      c.appendChild(link(offer.url, t("openOffer"), "button"));
+      grid.appendChild(c);
+    });
+    wrap.appendChild(grid);
+    return wrap;
+  }
+
   function renderPricing(data, best) {
     pricingEl.textContent = "";
     pricingEl.classList.remove("hidden");
@@ -437,6 +490,7 @@
       }
     });
     box.appendChild(grid);
+    box.appendChild(renderInternationalOffers(data));
     if (data.status === "failed") box.appendChild(retryButton());
     pricingEl.appendChild(box);
   }

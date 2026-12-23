@@ -24,6 +24,7 @@ from apps.scans.models import (
     IngredientItem,
     IngredientReport,
     PipelineStepLog,
+    InternationalOffer,
     PriceOffer,
     ReviewItem,
     ReviewReport,
@@ -94,6 +95,7 @@ def run_pipeline(scan_id: str) -> None:
             "variant": product.variant,
             "category": product.category,
             "barcode": product.barcode,
+            "visible_text": scan.ocr_text or "",
         }
         seed_urls = list(outcome.get("seed_urls") or [])
         pages: dict = {}
@@ -121,6 +123,7 @@ def run_pipeline(scan_id: str) -> None:
                     _save_reviews(scan, results[module])
                 elif module == "pricing":
                     _save_pricing(scan, results[module])
+                _save_skip_logs(scan, module, results[module])
                 done_count = len(results)
                 progress_map = {1: 55, 2: 72, 3: 88}
                 _set_status(
@@ -263,6 +266,7 @@ def _save_reviews(scan: ScanRequest, data: dict) -> None:
                 review_date=item.get("review_date") or "",
                 source_url=item["source_url"],
                 source_name=item.get("source_name") or "",
+                source_region=item.get("source_region") or "",
                 quote_verified=True,
             )
     scan.reviews_status = report.status
@@ -314,6 +318,25 @@ def _save_pricing(scan: ScanRequest, data: dict) -> None:
                 scan,
                 SourceLink.Module.PRICING,
                 {"title": offer.get("seller_name") or channel, "url": offer["url"], "domain": ""},
+            )
+    InternationalOffer.objects.filter(scan=scan).delete()
+    for item in data.get("international_offers") or []:
+        InternationalOffer.objects.create(
+            scan=scan,
+            region=item.get("region") or "",
+            marketplace=item.get("marketplace") or "",
+            seller_name=item.get("seller_name") or "",
+            price=item.get("price") or 0,
+            currency=item.get("currency") or "",
+            price_uzs=item.get("price_uzs"),
+            url=item.get("url") or "",
+            product_title=item.get("product_title") or "",
+        )
+        if item.get("url"):
+            _save_source(
+                scan,
+                SourceLink.Module.PRICING,
+                {"title": item.get("seller_name") or item.get("marketplace") or "", "url": item["url"], "domain": item.get("marketplace") or ""},
             )
     scan.pricing_status = data.get("status") or ModuleStatus.FAILED
     scan.save(update_fields=["pricing_status", "updated_at"])
@@ -378,6 +401,7 @@ def _copy_cached(scan: ScanRequest, cached_id: str) -> bool:
                 "review_date": item.review_date,
                 "source_url": item.source_url,
                 "source_name": item.source_name,
+                "source_region": item.source_region or "global",
             }
             (positives if item.sentiment == "positive" else negatives).append(payload)
         _save_reviews(
@@ -428,7 +452,27 @@ def _copy_cached(scan: ScanRequest, cached_id: str) -> bool:
                 "message": offer.message,
             }
         )
-    _save_pricing(scan, {"status": source.pricing_status, "channels": pricing_channels, "best_overall": best})
+    _save_pricing(
+        scan,
+        {
+            "status": source.pricing_status,
+            "channels": pricing_channels,
+            "best_overall": best,
+            "international_offers": [
+                {
+                    "region": item.region,
+                    "marketplace": item.marketplace,
+                    "seller_name": item.seller_name,
+                    "price": float(item.price),
+                    "currency": item.currency,
+                    "price_uzs": float(item.price_uzs) if item.price_uzs is not None else None,
+                    "url": item.url,
+                    "product_title": item.product_title,
+                }
+                for item in source.international_offers.all()
+            ],
+        },
+    )
     for link in source.source_links.filter(module="identification"):
         _save_source(scan, SourceLink.Module.IDENTIFICATION, {"title": link.title, "url": link.url, "domain": link.domain})
     _finish(scan, source.status, source.error_code, source.error_message)
@@ -486,7 +530,19 @@ def _failed_module(module: str, reason: str) -> dict:
         "channels": channels,
         "best_overall": None,
         "message": "Narx manbalarini tekshirib bo‘lmadi.",
+        "international_offers": [],
     }
+
+
+def _save_skip_logs(scan: ScanRequest, module: str, data: dict) -> None:
+    for item in data.get("skip_logs") or []:
+        PipelineStepLog.objects.create(
+            scan=scan,
+            step=f"{module}_skip",
+            status="skipped",
+            duration_ms=0,
+            detail=item,
+        )
 
 
 def _save_source(scan: ScanRequest, module: str, source: dict) -> None:

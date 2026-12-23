@@ -3,6 +3,7 @@ from rest_framework import serializers
 
 from apps.core.enums import CHANNEL_LABELS, PRICE_CHANNEL_ORDER, TERMINAL_SCAN_STATUSES
 from apps.core.timeutils import isoformat_utc
+from apps.pipeline.services.normalize import region_from_url
 from apps.scans.models import ScanRequest
 from apps.scans.validators import validate_image_upload
 
@@ -205,6 +206,7 @@ def _review_item_payload(item) -> dict:
         "review_date": item.review_date or "",
         "source_url": item.source_url,
         "source_name": item.source_name,
+        "source_region": item.source_region or region_from_url(item.source_url),
     }
 
 
@@ -330,4 +332,16 @@ def _pricing_payload(scan: ScanRequest) -> dict:
         "channels": channels,
         "best_overall": best,
         "message": message,
+        "international_offers": [
+            {
+                "region": item.region,
+                "marketplace": item.marketplace,
+                "seller_name": item.seller_name,
+                "price": float(item.price),
+                "currency": item.currency,
+                "price_uzs": float(item.price_uzs) if item.price_uzs is not None else None,
+                "url": item.url,
+            }
+            for item in scan.international_offers.all()
+        ],
     }
